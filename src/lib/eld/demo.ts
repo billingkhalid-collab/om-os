@@ -1,6 +1,8 @@
 import type { DriverHos } from "./types";
 
 // Sample drivers shown until a Samsara token is connected.
+const carriers = ["Blue Ridge Freight LLC", "Blue Ridge Freight LLC", "Blue Ridge Freight LLC", "Prairie Line Transport", "Prairie Line Transport", "Prairie Line Transport", "Lone Oak Carriers Inc", "Great Lakes Haulers"];
+
 const rows: [string, string, DriverHos["dutyStatus"], number, number, number, number | null, number, number][] = [
   ["Rustam Aliev", "101", "driving", 540, 600, 2900, 300, 0, 412870],
   ["Mike Doran", "104", "driving", 210, 260, 1100, 40, 0, 588120],
@@ -14,7 +16,8 @@ const rows: [string, string, DriverHos["dutyStatus"], number, number, number, nu
 
 export function demoSnapshot(): DriverHos[] {
   return rows.map(([name, unit, status, drive, shift, cycle, brk, viol, odo], i) => ({
-    driverId: `demo-${i + 1}`,
+    driverId: `demo:${i + 1}`,
+    carrierName: carriers[i],
     driverName: name,
     vehicleId: `demo-v-${unit}`,
     vehicleName: `Truck ${unit}`,

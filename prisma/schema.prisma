@@ -432,6 +432,17 @@ enum PeriodType {
   QUARTER
 }
 
+enum EldProviderType {
+  SAMSARA
+  MOTIVE
+}
+
+enum ConnectionStatus {
+  UNTESTED
+  OK
+  ERROR
+}
+
 enum AlertType {
   DETENTION
   LAYOVER
@@ -614,6 +625,8 @@ model Carrier {
   expenses         Expense[]
   freightInvoices  FreightInvoice[]
   serviceInvoices  ServiceInvoice[]
+
+  eldConnections EldConnection[]
 
   @@unique([organizationId, usdotNumber])
   @@index([organizationId, status])
@@ -1510,4 +1523,30 @@ model AuditLog {
 
   @@index([organizationId, entityType, entityId])
   @@index([organizationId, createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 8. INTEGRATIONS
+// -----------------------------------------------------------------------------
+
+// One ELD account per carrier. The API token is stored AES-256-GCM encrypted
+// (key: OMOS_ENCRYPTION_KEY) and is never returned by any API.
+model EldConnection {
+  id              String           @id @default(cuid())
+  organizationId  String
+  carrierId       String
+  provider        EldProviderType  @default(SAMSARA)
+  tokenCiphertext String
+  tokenLast4      String
+  status          ConnectionStatus @default(UNTESTED)
+  lastCheckedAt   DateTime?
+  lastError       String?
+  driverCount     Int?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+
+  @@unique([carrierId, provider])
+  @@index([organizationId])
 }

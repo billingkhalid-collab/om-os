@@ -2,7 +2,8 @@
 export type DutyStatus = "offDuty" | "sleeperBed" | "driving" | "onDuty" | "yardMove" | "personalConveyance" | "unknown";
 
 export interface DriverHos {
-  driverId: string;
+  driverId: string; // "<sourceId>:<eld driver id>" so ids never collide across carriers
+  carrierName: string | null;
   driverName: string;
   vehicleId: string | null;
   vehicleName: string | null;
@@ -20,6 +21,7 @@ export interface EldSnapshot {
   provider: "samsara" | "demo";
   live: boolean;
   note: string | null;
+  sources: { id: string; carrierName: string; ok: boolean; error: string | null; drivers: number }[];
   fetchedAt: string;
   drivers: DriverHos[];
 }

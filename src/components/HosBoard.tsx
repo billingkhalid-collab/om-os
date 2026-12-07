@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, RefreshCw, Search, ShieldCheck, Truck, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowLeft, CheckCircle2, Clock, RefreshCw, Search, Settings, ShieldCheck, Truck, XCircle } from "lucide-react";
 import type { DriverHos, EldSnapshot } from "@/lib/eld/types";
 
 interface GateResponse {
@@ -61,6 +61,7 @@ export default function HosBoard() {
   const [err, setErr] = useState<string | null>(null);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<"all" | "low" | "driving" | "violation">("all");
+  const [carrier, setCarrier] = useState<string>("");
   const [driverId, setDriverId] = useState("");
   const [form, setForm] = useState({ deadhead: "60", loaded: "780", weight: "38000", dest: "GA", nextPm: "", hosBasic: "" });
   const [nonCarb, setNonCarb] = useState(false);
@@ -95,7 +96,9 @@ export default function HosBoard() {
     low: drivers.filter((d) => Math.min(d.driveMin, d.shiftMin) <= 120).length,
     violation: drivers.filter((d) => d.violationMin > 0).length,
   };
+  const carriers = Array.from(new Set(drivers.map((d) => d.carrierName).filter(Boolean))) as string[];
   const shown = drivers.filter((d) => {
+    if (carrier && d.carrierName !== carrier) return false;
     if (q && !`${d.driverName} ${d.vehicleName ?? ""}`.toLowerCase().includes(q.toLowerCase())) return false;
     if (filter === "low") return Math.min(d.driveMin, d.shiftMin) <= 120;
     if (filter === "driving") return d.dutyStatus === "driving";
@@ -141,6 +144,7 @@ export default function HosBoard() {
                 {snap.live ? "Live · Samsara" : "Demo data"}
               </span>
             )}
+            <Link href="/settings" aria-label="Settings" className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-white/10 hover:bg-white/20"><Settings className="h-4 w-4" /></Link>
             <button onClick={load} className="inline-flex h-11 items-center gap-2 rounded-full bg-white/10 px-4 text-[14px] font-semibold hover:bg-white/20 focus-visible:outline-2 focus-visible:outline-[#e8412c]">
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />Refresh
             </button>
@@ -152,7 +156,7 @@ export default function HosBoard() {
         {(snap?.note || err) && (
           <div className="rounded-xl border border-[#f2dc9a] bg-[#fffaf0] px-4 py-3 text-[14px]">
             {err ? `Could not load HOS: ${err}` : snap?.note}
-            {snap && !snap.live && <span className="text-[#6b6259]"> To go live, add SAMSARA_API_TOKEN and OMOS_PASSWORD in Vercel → Settings → Environment Variables, then redeploy.</span>}
+            {snap && !snap.live && <span className="text-[#6b6259]"> Connect carriers on the <Link href="/settings" className="font-semibold underline">Settings</Link> page.</span>}
           </div>
         )}
 
@@ -163,6 +167,12 @@ export default function HosBoard() {
               {label}
             </button>
           ))}
+          {carriers.length > 1 && (
+            <select value={carrier} onChange={(e) => setCarrier(e.target.value)} aria-label="Carrier" className="h-10 rounded-full bg-white px-4 text-[14px] font-semibold ring-1 ring-[#e2d6c9]">
+              <option value="">All carriers · {carriers.length}</option>
+              {carriers.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          )}
           <div className="ml-auto flex h-10 w-full items-center gap-2 rounded-full bg-white px-4 ring-1 ring-[#e2d6c9] focus-within:ring-2 focus-within:ring-[#e8412c] sm:w-72">
             <Search className="h-4 w-4 text-[#8a8178]" aria-hidden />
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Driver or truck…" aria-label="Search drivers" className="w-full bg-transparent text-base outline-none" />
@@ -189,7 +199,7 @@ export default function HosBoard() {
                     <tr key={d.driverId} onClick={() => setDriverId(d.driverId)} className={`cursor-pointer align-top hover:bg-[#fbf6f0] ${d.driverId === driverId ? "bg-[#fff6ef]" : ""}`}>
                       <td className="py-2.5 pr-3">
                         <div className="font-semibold">{d.driverName}{d.violationMin > 0 && <span className="ml-2 rounded bg-[#e8412c] px-1.5 text-[11px] font-bold text-white">VIOLATION</span>}</div>
-                        <div className="flex items-center gap-1 text-[12px] text-[#6b6259]"><Truck className="h-3 w-3" />{d.vehicleName ?? "No truck"}</div>
+                        <div className="flex items-center gap-1 text-[12px] text-[#6b6259]"><Truck className="h-3 w-3" />{d.vehicleName ?? "No truck"}{d.carrierName ? ` · ${d.carrierName}` : ""}</div>
                       </td>
                       <td className="py-2.5 pr-3"><span className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] font-semibold ${STATUS[d.dutyStatus].cls}`}>{STATUS[d.dutyStatus].label}</span></td>
                       <td className="py-2.5 pr-3"><Meter left={d.driveMin} of={660} warn={120} /></td>

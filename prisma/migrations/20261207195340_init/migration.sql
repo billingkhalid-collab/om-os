@@ -1,8 +1,3 @@
-Loaded Prisma config from prisma.config.ts.
-
--- CreateSchema
-CREATE SCHEMA IF NOT EXISTS "public";
-
 -- CreateEnum
 CREATE TYPE "Role" AS ENUM ('ADMIN', 'OM', 'DISPATCHER', 'SAFETY', 'FLEET', 'BILLING', 'CLIENT');
 
@@ -131,6 +126,12 @@ CREATE TYPE "KpiScope" AS ENUM ('ORGANIZATION', 'TEAM', 'DISPATCHER', 'CARRIER',
 
 -- CreateEnum
 CREATE TYPE "PeriodType" AS ENUM ('DAY', 'WEEK', 'MONTH', 'QUARTER');
+
+-- CreateEnum
+CREATE TYPE "EldProviderType" AS ENUM ('SAMSARA', 'MOTIVE');
+
+-- CreateEnum
+CREATE TYPE "ConnectionStatus" AS ENUM ('UNTESTED', 'OK', 'ERROR');
 
 -- CreateEnum
 CREATE TYPE "AlertType" AS ENUM ('DETENTION', 'LAYOVER', 'HOS_LOW', 'HOS_VIOLATION', 'PM_DUE', 'PM_OVERDUE', 'DOC_EXPIRING', 'DOC_EXPIRED', 'DVIR_DEFECT', 'EQUIPMENT_RED', 'CSA_THRESHOLD', 'AUTHORITY_CHANGE', 'OVERWEIGHT', 'LATE_RISK', 'MISSING_POD', 'BROKER_CREDIT', 'CLAIM_OPENED', 'COURT_DATE');
@@ -946,6 +947,24 @@ CREATE TABLE "AuditLog" (
     CONSTRAINT "AuditLog_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "EldConnection" (
+    "id" TEXT NOT NULL,
+    "organizationId" TEXT NOT NULL,
+    "carrierId" TEXT NOT NULL,
+    "provider" "EldProviderType" NOT NULL DEFAULT 'SAMSARA',
+    "tokenCiphertext" TEXT NOT NULL,
+    "tokenLast4" TEXT NOT NULL,
+    "status" "ConnectionStatus" NOT NULL DEFAULT 'UNTESTED',
+    "lastCheckedAt" TIMESTAMP(3),
+    "lastError" TEXT,
+    "driverCount" INTEGER,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "EldConnection_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "Organization_slug_key" ON "Organization"("slug");
 
@@ -1137,6 +1156,12 @@ CREATE INDEX "AuditLog_organizationId_entityType_entityId_idx" ON "AuditLog"("or
 
 -- CreateIndex
 CREATE INDEX "AuditLog_organizationId_createdAt_idx" ON "AuditLog"("organizationId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "EldConnection_organizationId_idx" ON "EldConnection"("organizationId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EldConnection_carrierId_provider_key" ON "EldConnection"("carrierId", "provider");
 
 -- AddForeignKey
 ALTER TABLE "User" ADD CONSTRAINT "User_organizationId_fkey" FOREIGN KEY ("organizationId") REFERENCES "Organization"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -1387,20 +1412,11 @@ ALTER TABLE "AuditLog" ADD CONSTRAINT "AuditLog_organizationId_fkey" FOREIGN KEY
 -- AddForeignKey
 ALTER TABLE "AuditLog" ADD CONSTRAINT "AuditLog_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "EldConnection" ADD CONSTRAINT "EldConnection_carrierId_fkey" FOREIGN KEY ("carrierId") REFERENCES "Carrier"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
--- ===================== Appendix: constraints & row-level security =====================
--- Exactly one owner per compliance document
+-- Hand-written: exactly one owner per compliance document
 ALTER TABLE "ComplianceDocument" ADD CONSTRAINT compliance_doc_one_owner CHECK (
   (("carrierId" IS NOT NULL)::int + ("truckId" IS NOT NULL)::int + ("trailerId" IS NOT NULL)::int + ("driverId" IS NOT NULL)::int) = 1);
--- One open alert per dedupe key
+-- Hand-written: one open alert per dedupe key
 CREATE UNIQUE INDEX alert_open_dedupe ON "Alert"("organizationId","dedupeKey") WHERE state IN ('OPEN','ACKNOWLEDGED');
--- Tenant isolation (app sets: SET LOCAL app.org_id = '<orgId>' per request/transaction)
-ALTER TABLE "Carrier" ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON "Carrier" USING ("organizationId" = current_setting('app.org_id', true));
-ALTER TABLE "Load" ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON "Load" USING ("organizationId" = current_setting('app.org_id', true));
-ALTER TABLE "Truck" ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON "Truck" USING ("organizationId" = current_setting('app.org_id', true));
-ALTER TABLE "Driver" ENABLE ROW LEVEL SECURITY;
-CREATE POLICY tenant_isolation ON "Driver" USING ("organizationId" = current_setting('app.org_id', true));
--- Repeat for every table with "organizationId".

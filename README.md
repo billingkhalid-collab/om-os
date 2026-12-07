@@ -43,3 +43,8 @@ export default function Page() { return <CommandCenter />; }
 - `GET /api/hos` normalized driver clocks · `POST /api/gate` runs the Safety & HOS gate on live clocks + odometer.
 - `src/proxy.ts` site login (HTTP Basic) when `OMOS_PASSWORD` is set. Real ELD data is served only when the site is protected.
 - Go live: Vercel → Settings → Environment Variables → add `SAMSARA_API_TOKEN` and `OMOS_PASSWORD` → Redeploy.
+
+## Phase 2b · Database + per-carrier Samsara accounts (`/settings`)
+- `EldConnection` model: one Samsara token per carrier, AES-256-GCM encrypted (`OMOS_ENCRYPTION_KEY`), never returned by the API.
+- Vercel build runs `prisma generate`, then `prisma migrate deploy` when `DATABASE_URL` exists (`scripts/migrate.mjs`).
+- Env vars: `DATABASE_URL` (added by Vercel Prisma Postgres), `OMOS_PASSWORD`, `OMOS_ENCRYPTION_KEY`. Token writes are refused unless the site login is on.

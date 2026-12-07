@@ -58,7 +58,7 @@ async function getAll<T>(path: string, params: Record<string, string>, token: st
 
 const STATUSES: DutyStatus[] = ["offDuty", "sleeperBed", "driving", "onDuty", "yardMove", "personalConveyance"];
 
-export async function samsaraSnapshot(token: string): Promise<DriverHos[]> {
+export async function samsaraSnapshot(token: string, sourceId = "env", carrierName: string | null = null): Promise<DriverHos[]> {
   const [clocks, stats] = await Promise.all([
     getAll<ClockRow>("/fleet/hos/clocks", { limit: "512" }, token),
     getAll<StatRow>("/fleet/vehicles/stats", { types: "obdOdometerMeters,gpsOdometerMeters" }, token).catch(() => [] as StatRow[]),
@@ -70,7 +70,8 @@ export async function samsaraSnapshot(token: string): Promise<DriverHos[]> {
       const meters = c.currentVehicle?.id ? odo.get(c.currentVehicle.id) : undefined;
       const status = c.currentDutyStatus?.hosStatusType as DutyStatus | undefined;
       return {
-        driverId: c.driver!.id!,
+        driverId: `${sourceId}:${c.driver!.id!}`,
+        carrierName,
         driverName: c.driver?.name ?? "Unknown driver",
         vehicleId: c.currentVehicle?.id ?? null,
         vehicleName: c.currentVehicle?.name ?? null,
