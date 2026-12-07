@@ -1,0 +1,1513 @@
+// =============================================================================
+// OM-OS — All-in-One Logistics Operations Management System
+// Phase 1 schema · PostgreSQL · Prisma 7
+//
+// Tenancy model (two layers):
+//   Organization  = the BPO / dispatch service company that uses OM-OS (SaaS tenant).
+//   Carrier       = a trucking client (MC/DOT) that the Organization serves.
+// Every operational row carries organizationId so Postgres Row-Level Security
+// (or a Prisma client extension) can enforce isolation with one predicate.
+//
+// Domain groups:
+//   1. Tenancy & RBAC         Organization, User, Team, CarrierAssignment
+//   2. Carriers & assets      Carrier, Truck, Trailer, Driver, EquipmentAssignment
+//   3. Dispatch               Broker, Location, Load, Stop, LoadStatusEvent,
+//                             Accessorial, LoadDocument, DispatchCheck
+//   4. Fleet                  PmPlan, WorkOrder, Dvir, OdometerReading
+//   5. Safety & compliance    ComplianceDocument, HosSnapshot, HosViolation,
+//                             CsaSnapshot, Inspection, InspectionViolation,
+//                             Claim, Citation, DataQCase, DrugAlcoholTest
+//   6. Money                  TruckCostProfile, Expense, FactoringCompany,
+//                             FreightInvoice, ServiceInvoice, ServiceInvoiceLine
+//   7. Analytics & ops        KpiSnapshot, Alert, AuditLog
+// =============================================================================
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Connection URL lives in prisma.config.ts (Prisma 7).
+}
+
+// -----------------------------------------------------------------------------
+// ENUMS
+// -----------------------------------------------------------------------------
+
+enum Role {
+  ADMIN // platform/org owner: everything incl. billing settings & users
+  OM // operations manager: all carriers of own teams, overrides, KPIs
+  DISPATCHER // assigned carriers only: loads, stops, docs, run Safety check
+  SAFETY // compliance docs, CSA, inspections, claims, tickets, OOS flags
+  FLEET // PM plans, work orders, DVIR defects, equipment status
+  BILLING // freight invoices, factoring, BPO service invoices
+  CLIENT // read-only portal for a carrier owner (own carrier only)
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  SUSPENDED
+}
+
+enum CarrierStatus {
+  ONBOARDING
+  ACTIVE
+  PAUSED
+  TERMINATED
+}
+
+enum AuthorityStatus {
+  ACTIVE
+  PENDING
+  INACTIVE
+  REVOKED
+  OUT_OF_SERVICE
+}
+
+enum ServiceBillingModel {
+  PERCENT_OF_GROSS // e.g. 5% of weekly gross
+  FLAT_PER_TRUCK_WEEK // e.g. $250 / active truck / week
+  FLAT_PER_LOAD
+  HYBRID // max(percent, minimum per truck)
+}
+
+enum SafetyServicePlan {
+  NONE
+  SUBSCRIBED
+  PER_TASK
+}
+
+enum EquipmentType {
+  DRY_VAN
+  REEFER
+  FLATBED
+  STEP_DECK
+  CONESTOGA
+  POWER_ONLY
+  HOTSHOT
+}
+
+enum OwnershipType {
+  COMPANY
+  OWNER_OPERATOR
+  LEASE_PURCHASE
+  RENTAL
+}
+
+enum EquipmentStatus {
+  ACTIVE
+  IN_SHOP
+  YARD
+  INACTIVE
+  SOLD
+}
+
+enum ComplianceLight {
+  GREEN // all docs valid, no open OOS defects, PM not overdue
+  YELLOW // something expires / due within warning window
+  RED // out of service: dispatcher cannot assign
+}
+
+enum DriverType {
+  COMPANY
+  OWNER_OPERATOR
+  LEASE_OPERATOR
+}
+
+enum DriverPayType {
+  PER_MILE
+  PERCENT_OF_GROSS
+  FLAT_PER_LOAD
+  HOURLY
+}
+
+enum DriverStatus {
+  APPLICANT
+  ACTIVE
+  VACATION
+  INACTIVE
+  TERMINATED
+}
+
+enum LoadStatus {
+  BOOKED
+  DISPATCHED
+  AT_PICKUP
+  IN_TRANSIT
+  AT_DELIVERY
+  DELIVERED
+  POD_UPLOADED
+  INVOICED
+  FACTORED
+  PAID
+  CANCELLED
+  TONU
+}
+
+enum StopType {
+  PICKUP
+  DELIVERY
+}
+
+enum AccessorialType {
+  DETENTION
+  LAYOVER
+  TONU
+  LUMPER
+  DRIVER_ASSIST
+  STOP_OFF
+  REDELIVERY
+  OTHER
+}
+
+enum AccessorialStatus {
+  TRIGGERED // system detected (e.g. 2h free time passed)
+  REQUESTED // sent to broker with evidence
+  APPROVED
+  DENIED
+  BILLED
+}
+
+enum LoadDocType {
+  RATE_CONFIRMATION
+  BOL
+  POD
+  LUMPER_RECEIPT
+  SCALE_TICKET
+  INVOICE
+  OTHER
+}
+
+enum DocReviewStatus {
+  MISSING
+  RECEIVED
+  VERIFIED
+  REJECTED
+}
+
+enum CheckResult {
+  PASS
+  WARN
+  BLOCK
+}
+
+enum LocationType {
+  SHIPPER
+  RECEIVER
+  SHIPPER_RECEIVER
+  SERVICE_CENTER // used by Fleet x Dispatch: route PM-due trucks near these
+  YARD
+  TRUCK_STOP
+}
+
+enum PmServiceType {
+  OIL_CHANGE
+  PM_A
+  PM_B
+  PM_C
+  DOT_ANNUAL
+  REEFER_UNIT
+  TIRES
+  BRAKES
+  CARB_OBD
+}
+
+enum WorkOrderType {
+  PREVENTIVE
+  REPAIR
+  BREAKDOWN
+  ROADSIDE
+  TIRE
+  INSPECTION
+  RECALL
+}
+
+enum WorkOrderStatus {
+  OPEN
+  SCHEDULED
+  IN_PROGRESS
+  WAITING_PARTS
+  COMPLETED
+  CANCELLED
+}
+
+enum DvirType {
+  PRE_TRIP
+  POST_TRIP
+}
+
+enum ComplianceDocType {
+  // carrier level
+  AUTO_LIABILITY_INSURANCE
+  CARGO_INSURANCE
+  PHYSICAL_DAMAGE_INSURANCE
+  GENERAL_LIABILITY_INSURANCE
+  OCCUPATIONAL_ACCIDENT
+  UCR
+  IFTA_LICENSE
+  IFTA_RETURN
+  MCS150
+  BOC3
+  W9
+  // equipment level
+  REGISTRATION
+  IRP_CAB_CARD
+  ANNUAL_DOT_INSPECTION
+  PLATE
+  CARB_OBD_TEST
+  CTC_CERTIFICATE
+  NY_HUT
+  KYU
+  NM_WDT
+  OR_PERMIT
+  LEASE_AGREEMENT
+  // driver level
+  CDL
+  MEDICAL_CARD
+  MVR
+  PSP
+  CLEARINGHOUSE_QUERY
+  PRE_EMPLOYMENT_DRUG_TEST
+  DRIVER_APPLICATION
+  OTHER
+}
+
+enum DocLifecycle {
+  VALID
+  EXPIRING
+  EXPIRED
+  MISSING
+  WAIVED
+}
+
+enum DutyStatus {
+  OFF_DUTY
+  SLEEPER
+  DRIVING
+  ON_DUTY
+  PERSONAL_CONVEYANCE
+  YARD_MOVE
+}
+
+enum HosViolationType {
+  DRIVE_11
+  SHIFT_14
+  CYCLE_70
+  BREAK_30
+  FORM_AND_MANNER
+  NO_LOG
+  FALSE_LOG
+  UNASSIGNED_DRIVING
+}
+
+enum BasicCategory {
+  UNSAFE_DRIVING
+  CRASH_INDICATOR
+  HOS_COMPLIANCE
+  VEHICLE_MAINTENANCE
+  CONTROLLED_SUBSTANCES
+  HAZMAT
+  DRIVER_FITNESS
+}
+
+enum ClaimType {
+  CARGO
+  AUTO_LIABILITY
+  PHYSICAL_DAMAGE
+  WORKERS_COMP
+  OCC_ACC
+  OTHER
+}
+
+enum ClaimStatus {
+  REPORTED
+  UNDER_INVESTIGATION
+  LIABILITY_DECISION_PENDING
+  APPROVED_FOR_PAYMENT
+  PAID
+  CLOSED_SETTLED
+  CLOSED_DENIED
+  CLOSED
+}
+
+enum CitationStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  REDUCED
+  DISMISSED
+  PAID
+  CONVICTED
+}
+
+enum DataQStatus {
+  OPEN
+  FOLLOW_UP
+  CORRECTED
+  DENIED
+  CLOSED
+}
+
+enum TestType {
+  DRUG
+  ALCOHOL
+}
+
+enum TestReason {
+  PRE_EMPLOYMENT
+  RANDOM
+  POST_ACCIDENT
+  REASONABLE_SUSPICION
+  RETURN_TO_DUTY
+  FOLLOW_UP
+}
+
+enum TestResult {
+  PENDING
+  NEGATIVE
+  POSITIVE
+  REFUSED
+  CANCELLED
+}
+
+enum ExpenseCategory {
+  FUEL
+  DRIVER_PAY
+  INSURANCE
+  TRUCK_PAYMENT
+  TRAILER_PAYMENT
+  MAINTENANCE
+  TIRES
+  TOLLS
+  PERMITS
+  IFTA_TAX
+  ELD
+  PARKING
+  LUMPER
+  DISPATCH_FEE
+  FACTORING_FEE
+  OTHER
+}
+
+enum CostKind {
+  FIXED
+  VARIABLE
+}
+
+enum FreightInvoiceStatus {
+  DRAFT
+  SUBMITTED
+  FACTORED
+  PAID
+  SHORT_PAID
+  DISPUTED
+  WRITTEN_OFF
+}
+
+enum ServiceInvoiceStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_PAID
+  PAID
+  OVERDUE
+  VOID
+}
+
+enum KpiScope {
+  ORGANIZATION
+  TEAM
+  DISPATCHER
+  CARRIER
+  TRUCK
+  DRIVER
+  BROKER
+}
+
+enum PeriodType {
+  DAY
+  WEEK
+  MONTH
+  QUARTER
+}
+
+enum AlertType {
+  DETENTION
+  LAYOVER
+  HOS_LOW
+  HOS_VIOLATION
+  PM_DUE
+  PM_OVERDUE
+  DOC_EXPIRING
+  DOC_EXPIRED
+  DVIR_DEFECT
+  EQUIPMENT_RED
+  CSA_THRESHOLD
+  AUTHORITY_CHANGE
+  OVERWEIGHT
+  LATE_RISK
+  MISSING_POD
+  BROKER_CREDIT
+  CLAIM_OPENED
+  COURT_DATE
+}
+
+enum AlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum AlertState {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  MUTED
+}
+
+// -----------------------------------------------------------------------------
+// 1. TENANCY & RBAC
+// -----------------------------------------------------------------------------
+
+model Organization {
+  id                   String   @id @default(cuid())
+  name                 String
+  slug                 String   @unique
+  timezone             String   @default("America/Chicago")
+  currency             String   @default("USD")
+  // org-wide defaults, overridable per carrier
+  defaultServiceFeePct Decimal  @default(5.00) @db.Decimal(5, 2)
+  detentionFreeMinutes Int      @default(120)
+  pmWarningMiles       Int      @default(2000)
+  docWarningDays       Int      @default(30)
+  hosMinDriveBufferMin Int      @default(60) // safety margin added to trip ETA
+  csaThresholds        Json? // { "HOS_COMPLIANCE": 65, "UNSAFE_DRIVING": 65, ... }
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  users              User[]
+  teams              Team[]
+  carriers           Carrier[]
+  brokers            Broker[]
+  locations          Location[]
+  factoringCompanies FactoringCompany[]
+  loads              Load[]
+  serviceInvoices    ServiceInvoice[]
+  kpiSnapshots       KpiSnapshot[]
+  alerts             Alert[]
+  auditLogs          AuditLog[]
+}
+
+model User {
+  id              String     @id @default(cuid())
+  organizationId  String
+  email           String
+  name            String
+  phone           String?
+  role            Role
+  status          UserStatus @default(INVITED)
+  teamId          String?
+  // CLIENT users are bound to exactly one carrier
+  clientCarrierId String?
+  lastLoginAt     DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  organization     Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  team             Team?               @relation("TeamMembers", fields: [teamId], references: [id])
+  clientCarrier    Carrier?            @relation("CarrierClientUsers", fields: [clientCarrierId], references: [id])
+  managedTeams     Team[]              @relation("TeamManager")
+  assignments      CarrierAssignment[]
+  dispatchedLoads  Load[]              @relation("LoadDispatcher")
+  checksRequested  DispatchCheck[]     @relation("CheckRequestedBy")
+  checksOverridden DispatchCheck[]     @relation("CheckOverriddenBy")
+  statusEvents     LoadStatusEvent[]
+  auditLogs        AuditLog[]
+
+  @@unique([organizationId, email])
+  @@index([organizationId, role])
+}
+
+model Team {
+  id             String   @id @default(cuid())
+  organizationId String
+  name           String
+  managerId      String // the OM
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  manager      User         @relation("TeamManager", fields: [managerId], references: [id])
+  members      User[]       @relation("TeamMembers")
+
+  @@unique([organizationId, name])
+}
+
+// Which users work which carrier (dispatcher, safety rep, fleet rep, billing rep).
+model CarrierAssignment {
+  id        String    @id @default(cuid())
+  userId    String
+  carrierId String
+  role      Role
+  isPrimary Boolean   @default(false)
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, carrierId, role])
+  @@index([carrierId, role])
+}
+
+// -----------------------------------------------------------------------------
+// 2. CARRIERS & ASSETS
+// -----------------------------------------------------------------------------
+
+model Carrier {
+  id                   String              @id @default(cuid())
+  organizationId       String
+  legalName            String
+  dbaName              String?
+  mcNumber             String?
+  usdotNumber          String
+  status               CarrierStatus       @default(ONBOARDING)
+  authorityStatus      AuthorityStatus     @default(ACTIVE)
+  authorityCheckedAt   DateTime?
+  newEntrant           Boolean             @default(false)
+  safetyAuditDueAt     DateTime?
+  // BPO commercial terms
+  billingModel         ServiceBillingModel @default(PERCENT_OF_GROSS)
+  serviceFeePct        Decimal?            @db.Decimal(5, 2)
+  flatFeeAmount        Decimal?            @db.Decimal(10, 2)
+  minWeeklyFeePerTruck Decimal?            @db.Decimal(10, 2)
+  safetyPlan           SafetyServicePlan   @default(NONE)
+  safetyPlanFee        Decimal?            @db.Decimal(10, 2)
+  invoiceDayOfWeek     Int                 @default(1) // 1 = Monday
+  paymentTermsDays     Int                 @default(7)
+  factoringCompanyId   String?
+  // contact
+  ownerName            String?
+  email                String?
+  phone                String?
+  address              String?
+  city                 String?
+  state                String?
+  zip                  String?
+  onboardedAt          DateTime?
+  createdAt            DateTime            @default(now())
+  updatedAt            DateTime            @updatedAt
+
+  organization     Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  factoringCompany FactoringCompany?    @relation(fields: [factoringCompanyId], references: [id])
+  assignments      CarrierAssignment[]
+  clientUsers      User[]               @relation("CarrierClientUsers")
+  trucks           Truck[]
+  trailers         Trailer[]
+  drivers          Driver[]
+  loads            Load[]
+  complianceDocs   ComplianceDocument[]
+  csaSnapshots     CsaSnapshot[]
+  inspections      Inspection[]
+  claims           Claim[]
+  citations        Citation[]
+  expenses         Expense[]
+  freightInvoices  FreightInvoice[]
+  serviceInvoices  ServiceInvoice[]
+
+  @@unique([organizationId, usdotNumber])
+  @@index([organizationId, status])
+  @@index([mcNumber])
+}
+
+model Truck {
+  id                String          @id @default(cuid())
+  organizationId    String
+  carrierId         String
+  unitNumber        String
+  vin               String
+  make              String?
+  model             String?
+  year              Int?
+  plateNumber       String?
+  plateState        String?
+  ownership         OwnershipType   @default(COMPANY)
+  status            EquipmentStatus @default(ACTIVE)
+  // cached by the compliance engine; source of truth = docs + PM + defects
+  complianceLight   ComplianceLight @default(GREEN)
+  complianceReasons Json? // ["ANNUAL_DOT_INSPECTION expired 2026-10-30", ...]
+  complianceAt      DateTime?
+  odometerMiles     Int             @default(0)
+  odometerAt        DateTime?
+  eldProvider       String?
+  eldVehicleId      String?
+  fuelMpg           Decimal?        @db.Decimal(4, 2)
+  restrictedStates  String[] // e.g. ["CA"] when not CARB compliant
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  carrier        Carrier               @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  assignments    EquipmentAssignment[]
+  loads          Load[]
+  pmPlans        PmPlan[]
+  workOrders     WorkOrder[]
+  dvirs          Dvir[]
+  odometer       OdometerReading[]
+  complianceDocs ComplianceDocument[]
+  inspections    Inspection[]
+  costProfiles   TruckCostProfile[]
+  expenses       Expense[]
+  checks         DispatchCheck[]
+
+  @@unique([carrierId, unitNumber])
+  @@unique([organizationId, vin])
+  @@index([organizationId, complianceLight])
+}
+
+model Trailer {
+  id                String          @id @default(cuid())
+  organizationId    String
+  carrierId         String
+  unitNumber        String
+  vin               String?
+  type              EquipmentType
+  lengthFt          Int             @default(53)
+  plateNumber       String?
+  plateState        String?
+  ownership         OwnershipType   @default(COMPANY)
+  status            EquipmentStatus @default(ACTIVE)
+  complianceLight   ComplianceLight @default(GREEN)
+  complianceReasons Json?
+  reeferHours       Int?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  carrier        Carrier               @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  assignments    EquipmentAssignment[]
+  loads          Load[]
+  workOrders     WorkOrder[]
+  dvirs          Dvir[]
+  complianceDocs ComplianceDocument[]
+  inspections    Inspection[]
+
+  @@unique([carrierId, unitNumber])
+}
+
+model Driver {
+  id                String          @id @default(cuid())
+  organizationId    String
+  carrierId         String
+  firstName         String
+  lastName          String
+  phone             String?
+  email             String?
+  type              DriverType      @default(COMPANY)
+  status            DriverStatus    @default(ACTIVE)
+  payType           DriverPayType   @default(PER_MILE)
+  payRate           Decimal         @db.Decimal(8, 4) // $/mile, % (0-100), $/load or $/hr
+  cdlNumber         String?
+  cdlState          String?
+  cdlClass          String?         @default("A")
+  endorsements      String[]
+  hireDate          DateTime?
+  terminationDate   DateTime?
+  homeCity          String?
+  homeState         String?
+  eldDriverId       String?
+  // cached latest values for fast board rendering
+  complianceLight   ComplianceLight @default(GREEN)
+  complianceReasons Json?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  carrier        Carrier               @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  assignments    EquipmentAssignment[] @relation("PrimaryDriver")
+  coAssignments  EquipmentAssignment[] @relation("CoDriver")
+  loads          Load[]                @relation("LoadDriver")
+  coLoads        Load[]                @relation("LoadCoDriver")
+  complianceDocs ComplianceDocument[]
+  hosSnapshots   HosSnapshot[]
+  hosViolations  HosViolation[]
+  dvirs          Dvir[]
+  inspections    Inspection[]
+  claims         Claim[]
+  citations      Citation[]
+  tests          DrugAlcoholTest[]
+  expenses       Expense[]
+  checks         DispatchCheck[]
+
+  @@index([organizationId, status])
+  @@index([carrierId, status])
+}
+
+// Truck <-> driver(s) <-> trailer pairing history. endedAt = null means current.
+model EquipmentAssignment {
+  id         String    @id @default(cuid())
+  truckId    String
+  driverId   String
+  coDriverId String?
+  trailerId  String?
+  startedAt  DateTime  @default(now())
+  endedAt    DateTime?
+
+  truck    Truck    @relation(fields: [truckId], references: [id], onDelete: Cascade)
+  driver   Driver   @relation("PrimaryDriver", fields: [driverId], references: [id])
+  coDriver Driver?  @relation("CoDriver", fields: [coDriverId], references: [id])
+  trailer  Trailer? @relation(fields: [trailerId], references: [id])
+
+  @@index([truckId, endedAt])
+  @@index([driverId, endedAt])
+}
+
+// -----------------------------------------------------------------------------
+// 3. DISPATCH
+// -----------------------------------------------------------------------------
+
+model Broker {
+  id                String    @id @default(cuid())
+  organizationId    String
+  name              String
+  mcNumber          String?
+  usdotNumber       String?
+  creditScore       Int? // 0-100 from credit provider / factoring company
+  creditCheckedAt   DateTime?
+  avgDaysToPay      Decimal?  @db.Decimal(5, 1)
+  factoringApproved Boolean   @default(true)
+  doNotUse          Boolean   @default(false)
+  doNotUseReason    String?
+  email             String?
+  phone             String?
+  notes             String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  contacts        BrokerContact[]
+  loads           Load[]
+  freightInvoices FreightInvoice[]
+
+  @@unique([organizationId, mcNumber])
+  @@index([organizationId, name])
+}
+
+model BrokerContact {
+  id       String   @id @default(cuid())
+  brokerId String
+  name     String
+  email    String?
+  phone    String?
+  title    String?
+  lanes    String[] // e.g. ["TX->IL", "GA->FL"]
+
+  broker Broker @relation(fields: [brokerId], references: [id], onDelete: Cascade)
+}
+
+// Shippers, receivers, service centers, yards. Shared across carriers in an org.
+model Location {
+  id              String          @id @default(cuid())
+  organizationId  String
+  name            String
+  type            LocationType
+  address         String
+  city            String
+  state           String
+  zip             String?
+  latitude        Decimal?        @db.Decimal(9, 6)
+  longitude       Decimal?        @db.Decimal(9, 6)
+  avgDwellMinutes Int? // learned from Stop history
+  servicesOffered PmServiceType[] // for SERVICE_CENTER
+  notes           String?
+  createdAt       DateTime        @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  stops        Stop[]
+
+  @@index([organizationId, type, state])
+}
+
+model Load {
+  id                String        @id @default(cuid())
+  organizationId    String
+  carrierId         String
+  dispatcherId      String
+  brokerId          String?
+  truckId           String?
+  trailerId         String?
+  driverId          String?
+  coDriverId        String?
+  loadNumber        String // internal, e.g. OM-2026-000123
+  brokerLoadNumber  String?
+  status            LoadStatus    @default(BOOKED)
+  equipmentType     EquipmentType
+  commodity         String?
+  weightLbs         Int?
+  isHazmat          Boolean       @default(false)
+  tempMinF          Decimal?      @db.Decimal(5, 1)
+  tempMaxF          Decimal?      @db.Decimal(5, 1)
+  // money
+  linehaulRate      Decimal       @db.Decimal(10, 2)
+  fuelSurcharge     Decimal       @default(0) @db.Decimal(10, 2)
+  accessorialTotal  Decimal       @default(0) @db.Decimal(10, 2) // approved accessorials, denormalized
+  grossRevenue      Decimal       @db.Decimal(10, 2) // linehaul + FSC + approved accessorials
+  // miles
+  loadedMiles       Int
+  deadheadMiles     Int           @default(0) // empty miles from previous drop to this pickup
+  deadheadOrigin    String?
+  // lifecycle timestamps (denormalized from LoadStatusEvent for reporting)
+  bookedAt          DateTime      @default(now())
+  dispatchedAt      DateTime?
+  pickupArrivedAt   DateTime?
+  pickedUpAt        DateTime?
+  deliveryArrivedAt DateTime?
+  deliveredAt       DateTime?
+  podUploadedAt     DateTime?
+  invoicedAt        DateTime?
+  factoredAt        DateTime?
+  paidAt            DateTime?
+  cancelledAt       DateTime?
+  // KPI helpers
+  reloadMinutes     Int? // previous load deliveredAt -> this load bookedAt (same truck)
+  onTimePickup      Boolean?
+  onTimeDelivery    Boolean?
+  notes             String?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  organization   Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  carrier        Carrier              @relation(fields: [carrierId], references: [id])
+  dispatcher     User                 @relation("LoadDispatcher", fields: [dispatcherId], references: [id])
+  broker         Broker?              @relation(fields: [brokerId], references: [id])
+  truck          Truck?               @relation(fields: [truckId], references: [id])
+  trailer        Trailer?             @relation(fields: [trailerId], references: [id])
+  driver         Driver?              @relation("LoadDriver", fields: [driverId], references: [id])
+  coDriver       Driver?              @relation("LoadCoDriver", fields: [coDriverId], references: [id])
+  stops          Stop[]
+  events         LoadStatusEvent[]
+  accessorials   Accessorial[]
+  documents      LoadDocument[]
+  checks         DispatchCheck[]
+  freightInvoice FreightInvoice?
+  serviceLines   ServiceInvoiceLine[]
+  expenses       Expense[]
+  claims         Claim[]
+
+  @@unique([organizationId, loadNumber])
+  @@index([organizationId, status])
+  @@index([carrierId, bookedAt])
+  @@index([dispatcherId, bookedAt])
+  @@index([truckId, bookedAt])
+  @@index([brokerId])
+}
+
+model Stop {
+  id                   String    @id @default(cuid())
+  loadId               String
+  sequence             Int
+  type                 StopType
+  locationId           String
+  appointmentStart     DateTime
+  appointmentEnd       DateTime?
+  isFcfs               Boolean   @default(false)
+  arrivedAt            DateTime?
+  departedAt           DateTime?
+  freeTimeMinutes      Int       @default(120)
+  detentionRatePerHour Decimal   @default(50) @db.Decimal(8, 2)
+  referenceNumbers     String[] // PU#, PO#, appointment #
+  notes                String?
+
+  load     Load     @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  location Location @relation(fields: [locationId], references: [id])
+
+  @@unique([loadId, sequence])
+  @@index([locationId])
+}
+
+// Append-only audit trail of lifecycle transitions (drives the board + OTD KPIs).
+model LoadStatusEvent {
+  id         String      @id @default(cuid())
+  loadId     String
+  fromStatus LoadStatus?
+  toStatus   LoadStatus
+  occurredAt DateTime    @default(now())
+  userId     String?
+  source     String      @default("manual") // manual | eld | tracking | system
+  latitude   Decimal?    @db.Decimal(9, 6)
+  longitude  Decimal?    @db.Decimal(9, 6)
+  note       String?
+
+  load Load  @relation(fields: [loadId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([loadId, occurredAt])
+}
+
+model Accessorial {
+  id          String            @id @default(cuid())
+  loadId      String
+  stopId      String?
+  type        AccessorialType
+  status      AccessorialStatus @default(TRIGGERED)
+  minutes     Int? // billable minutes for detention / layover
+  amount      Decimal           @db.Decimal(10, 2)
+  triggeredAt DateTime          @default(now())
+  requestedAt DateTime?
+  resolvedAt  DateTime?
+  evidenceUrl String?
+  note        String?
+
+  load Load @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@index([loadId, status])
+}
+
+model LoadDocument {
+  id           String          @id @default(cuid())
+  loadId       String
+  type         LoadDocType
+  status       DocReviewStatus @default(RECEIVED)
+  fileUrl      String
+  fileName     String?
+  uploadedById String?
+  uploadedAt   DateTime        @default(now())
+  reviewedAt   DateTime?
+  rejectReason String?
+
+  load Load @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@index([loadId, type])
+}
+
+// Safety & HOS Check (Dispatch x Safety x Fleet gate) — run before a load is booked.
+// BLOCK can only be overridden by OM/ADMIN with a reason (fully audited).
+model DispatchCheck {
+  id             String      @id @default(cuid())
+  loadId         String?
+  truckId        String
+  driverId       String
+  requestedById  String
+  result         CheckResult
+  // [{ code: "HOS_INSUFFICIENT", severity: "BLOCK", message: "Needs 9.5h drive, has 6.2h" }, ...]
+  reasons        Json
+  inputs         Json // snapshot of miles, ETA, weight, destination states used
+  overriddenById String?
+  overrideReason String?
+  createdAt      DateTime    @default(now())
+
+  load         Load?  @relation(fields: [loadId], references: [id], onDelete: SetNull)
+  truck        Truck  @relation(fields: [truckId], references: [id])
+  driver       Driver @relation(fields: [driverId], references: [id])
+  requestedBy  User   @relation("CheckRequestedBy", fields: [requestedById], references: [id])
+  overriddenBy User?  @relation("CheckOverriddenBy", fields: [overriddenById], references: [id])
+
+  @@index([loadId])
+  @@index([driverId, createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 4. FLEET
+// -----------------------------------------------------------------------------
+
+model PmPlan {
+  id                  String        @id @default(cuid())
+  truckId             String
+  serviceType         PmServiceType
+  intervalMiles       Int?
+  intervalDays        Int?
+  lastServiceAt       DateTime?
+  lastServiceOdometer Int?
+  nextDueOdometer     Int?
+  nextDueAt           DateTime?
+  active              Boolean       @default(true)
+
+  truck Truck @relation(fields: [truckId], references: [id], onDelete: Cascade)
+
+  @@unique([truckId, serviceType])
+  @@index([nextDueOdometer])
+}
+
+model WorkOrder {
+  id             String          @id @default(cuid())
+  truckId        String?
+  trailerId      String?
+  type           WorkOrderType
+  status         WorkOrderStatus @default(OPEN)
+  pmServiceType  PmServiceType?
+  description    String
+  vendorName     String?
+  vendorCity     String?
+  vendorState    String?
+  odometer       Int?
+  openedAt       DateTime        @default(now())
+  completedAt    DateTime?
+  // downtime = hours the unit could not run because of this order
+  downtimeHours  Decimal         @default(0) @db.Decimal(7, 2)
+  laborCost      Decimal         @default(0) @db.Decimal(10, 2)
+  partsCost      Decimal         @default(0) @db.Decimal(10, 2)
+  totalCost      Decimal         @default(0) @db.Decimal(10, 2)
+  isOutOfService Boolean         @default(false) // drives RED light while open
+  dvirId         String?
+
+  truck   Truck?   @relation(fields: [truckId], references: [id])
+  trailer Trailer? @relation(fields: [trailerId], references: [id])
+  dvir    Dvir?    @relation(fields: [dvirId], references: [id])
+
+  @@index([truckId, status])
+  @@index([trailerId, status])
+}
+
+model Dvir {
+  id              String    @id @default(cuid())
+  driverId        String
+  truckId         String
+  trailerId       String?
+  type            DvirType
+  submittedAt     DateTime
+  odometer        Int?
+  defectsFound    Boolean   @default(false)
+  defects         Json? // [{ component: "Brakes", note: "...", severity: "OOS" }]
+  isSafeToOperate Boolean   @default(true)
+  correctedAt     DateTime?
+  certifiedBy     String?
+  source          String    @default("eld")
+
+  driver     Driver      @relation(fields: [driverId], references: [id])
+  truck      Truck       @relation(fields: [truckId], references: [id])
+  trailer    Trailer?    @relation(fields: [trailerId], references: [id])
+  workOrders WorkOrder[]
+
+  @@index([truckId, submittedAt])
+}
+
+model OdometerReading {
+  id         String   @id @default(cuid())
+  truckId    String
+  miles      Int
+  recordedAt DateTime
+  source     String   @default("eld")
+
+  truck Truck @relation(fields: [truckId], references: [id], onDelete: Cascade)
+
+  @@index([truckId, recordedAt])
+}
+
+// -----------------------------------------------------------------------------
+// 5. SAFETY & COMPLIANCE
+// -----------------------------------------------------------------------------
+
+// One table for every expiring document. Exactly one of carrier/truck/trailer/driver
+// is set (enforce with a CHECK constraint in a migration).
+model ComplianceDocument {
+  id             String            @id @default(cuid())
+  organizationId String
+  carrierId      String?
+  truckId        String?
+  trailerId      String?
+  driverId       String?
+  type           ComplianceDocType
+  status         DocLifecycle      @default(VALID)
+  number         String?
+  issuer         String? // insurer, state, clinic
+  coverageAmount Decimal?          @db.Decimal(12, 2)
+  issuedAt       DateTime?
+  expiresAt      DateTime?
+  fileUrl        String?
+  note           String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+
+  carrier Carrier? @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  truck   Truck?   @relation(fields: [truckId], references: [id], onDelete: Cascade)
+  trailer Trailer? @relation(fields: [trailerId], references: [id], onDelete: Cascade)
+  driver  Driver?  @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, expiresAt])
+  @@index([organizationId, status])
+}
+
+// Latest ELD clock pull (Motive / Samsara / etc.). Keep history for audits.
+model HosSnapshot {
+  id                String     @id @default(cuid())
+  driverId          String
+  capturedAt        DateTime
+  dutyStatus        DutyStatus
+  driveRemainingMin Int // of 11h
+  shiftRemainingMin Int // of 14h
+  cycleRemainingMin Int // of 70h/8d
+  breakDueInMin     Int? // 30-min break after 8h driving
+  latitude          Decimal?   @db.Decimal(9, 6)
+  longitude         Decimal?   @db.Decimal(9, 6)
+  locationText      String?
+  source            String
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, capturedAt])
+}
+
+model HosViolation {
+  id          String           @id @default(cuid())
+  driverId    String
+  loadId      String?
+  type        HosViolationType
+  occurredAt  DateTime
+  durationMin Int?
+  source      String           @default("eld")
+  note        String?
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, occurredAt])
+}
+
+// Weekly/monthly FMCSA SMS pull per carrier. Percentiles 0-100, null = not enough data.
+model CsaSnapshot {
+  id                      String          @id @default(cuid())
+  carrierId               String
+  capturedAt              DateTime
+  powerUnits              Int?
+  drivers                 Int?
+  unsafeDrivingPct        Decimal?        @db.Decimal(5, 2)
+  crashIndicatorPct       Decimal?        @db.Decimal(5, 2)
+  hosCompliancePct        Decimal?        @db.Decimal(5, 2)
+  vehicleMaintenancePct   Decimal?        @db.Decimal(5, 2)
+  controlledSubstancesPct Decimal?        @db.Decimal(5, 2)
+  hazmatPct               Decimal?        @db.Decimal(5, 2)
+  driverFitnessPct        Decimal?        @db.Decimal(5, 2)
+  alertBasics             BasicCategory[]
+  issScore                Int?
+  driverOosRate           Decimal?        @db.Decimal(5, 2)
+  vehicleOosRate          Decimal?        @db.Decimal(5, 2)
+  inspections24m          Int?
+  crashes24m              Int?
+  raw                     Json?
+
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+
+  @@unique([carrierId, capturedAt])
+}
+
+model Inspection {
+  id           String   @id @default(cuid())
+  carrierId    String
+  driverId     String?
+  truckId      String?
+  trailerId    String?
+  reportNumber String
+  state        String
+  inspectedAt  DateTime
+  level        Int // 1-6
+  isClean      Boolean  @default(false)
+  driverOos    Boolean  @default(false)
+  vehicleOos   Boolean  @default(false)
+  hazmatOos    Boolean  @default(false)
+  // clean-inspection bonus paid to the driver
+  bonusAmount  Decimal? @db.Decimal(8, 2)
+  fileUrl      String?
+
+  carrier    Carrier               @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  driver     Driver?               @relation(fields: [driverId], references: [id])
+  truck      Truck?                @relation(fields: [truckId], references: [id])
+  trailer    Trailer?              @relation(fields: [trailerId], references: [id])
+  violations InspectionViolation[]
+  dataQs     DataQCase[]
+
+  @@unique([carrierId, reportNumber])
+  @@index([carrierId, inspectedAt])
+}
+
+model InspectionViolation {
+  id             String        @id @default(cuid())
+  inspectionId   String
+  code           String // e.g. 395.8(e), 393.9
+  description    String
+  basic          BasicCategory
+  severityWeight Int
+  isOos          Boolean       @default(false)
+  unit           String? // "D" driver, "1" truck, "2" trailer
+
+  inspection Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+}
+
+model Claim {
+  id            String      @id @default(cuid())
+  carrierId     String
+  driverId      String?
+  loadId        String?
+  claimNumber   String?
+  type          ClaimType
+  status        ClaimStatus @default(REPORTED)
+  lossDate      DateTime
+  reportedAt    DateTime    @default(now())
+  description   String?
+  claimedAmount Decimal     @default(0) @db.Decimal(12, 2)
+  reserveAmount Decimal     @default(0) @db.Decimal(12, 2)
+  paidAmount    Decimal     @default(0) @db.Decimal(12, 2)
+  insurer       String?
+  adjuster      String?
+  closedAt      DateTime?
+
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  driver  Driver? @relation(fields: [driverId], references: [id])
+  load    Load?   @relation(fields: [loadId], references: [id])
+
+  @@index([carrierId, status])
+}
+
+model Citation {
+  id             String         @id @default(cuid())
+  carrierId      String
+  driverId       String?
+  citationNumber String
+  state          String
+  issuedAt       DateTime
+  violation      String
+  courtDate      DateTime?
+  status         CitationStatus @default(NOT_STARTED)
+  result         String?
+  attorneyName   String?
+  attorneyFee    Decimal?       @db.Decimal(10, 2)
+  fineAmount     Decimal?       @db.Decimal(10, 2)
+  notes          String?
+
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  driver  Driver? @relation(fields: [driverId], references: [id])
+
+  @@unique([carrierId, citationNumber])
+  @@index([courtDate])
+}
+
+model DataQCase {
+  id           String      @id @default(cuid())
+  inspectionId String
+  rdrNumber    String?
+  status       DataQStatus @default(OPEN)
+  filedAt      DateTime    @default(now())
+  followUpAt   DateTime?
+  resolvedAt   DateTime?
+  reason       String
+
+  inspection Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+}
+
+model DrugAlcoholTest {
+  id          String     @id @default(cuid())
+  driverId    String
+  type        TestType
+  reason      TestReason
+  poolPeriod  String? // "2026-Q4"
+  scheduledAt DateTime?
+  collectedAt DateTime?
+  result      TestResult @default(PENDING)
+  provider    String?
+
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Cascade)
+
+  @@index([driverId, poolPeriod])
+}
+
+// -----------------------------------------------------------------------------
+// 6. MONEY
+// -----------------------------------------------------------------------------
+
+// Cost assumptions for unit economics; one row per effective period.
+model TruckCostProfile {
+  id                    String    @id @default(cuid())
+  truckId               String
+  effectiveFrom         DateTime
+  effectiveTo           DateTime?
+  // fixed weekly
+  truckPaymentWeekly    Decimal   @default(0) @db.Decimal(10, 2)
+  trailerPaymentWeekly  Decimal   @default(0) @db.Decimal(10, 2)
+  insuranceWeekly       Decimal   @default(0) @db.Decimal(10, 2)
+  eldAndSoftwareWeekly  Decimal   @default(0) @db.Decimal(10, 2)
+  permitsWeekly         Decimal   @default(0) @db.Decimal(10, 2)
+  otherFixedWeekly      Decimal   @default(0) @db.Decimal(10, 2)
+  // variable
+  fuelPricePerGallon    Decimal   @db.Decimal(6, 3)
+  mpg                   Decimal   @db.Decimal(4, 2)
+  maintenanceReserveCpm Decimal   @default(0.15) @db.Decimal(6, 4)
+  tiresCpm              Decimal   @default(0.03) @db.Decimal(6, 4)
+  tollsCpm              Decimal   @default(0.02) @db.Decimal(6, 4)
+
+  truck Truck @relation(fields: [truckId], references: [id], onDelete: Cascade)
+
+  @@index([truckId, effectiveFrom])
+}
+
+model Expense {
+  id         String          @id @default(cuid())
+  carrierId  String
+  truckId    String?
+  driverId   String?
+  loadId     String?
+  category   ExpenseCategory
+  kind       CostKind
+  amount     Decimal         @db.Decimal(10, 2)
+  gallons    Decimal?        @db.Decimal(8, 3)
+  incurredAt DateTime
+  vendor     String?
+  state      String? // for IFTA
+  reference  String?
+  source     String          @default("manual") // manual | fuel_card | settlement
+
+  carrier Carrier @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  truck   Truck?  @relation(fields: [truckId], references: [id])
+  driver  Driver? @relation(fields: [driverId], references: [id])
+  load    Load?   @relation(fields: [loadId], references: [id])
+
+  @@index([carrierId, incurredAt])
+  @@index([truckId, incurredAt])
+}
+
+model FactoringCompany {
+  id             String  @id @default(cuid())
+  organizationId String
+  name           String
+  feePct         Decimal @db.Decimal(5, 2)
+  recourse       Boolean @default(false)
+  email          String?
+  phone          String?
+
+  organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  carriers        Carrier[]
+  freightInvoices FreightInvoice[]
+}
+
+// Carrier -> broker invoice for a load (what gets factored).
+model FreightInvoice {
+  id                 String               @id @default(cuid())
+  carrierId          String
+  loadId             String               @unique
+  brokerId           String?
+  factoringCompanyId String?
+  invoiceNumber      String
+  status             FreightInvoiceStatus @default(DRAFT)
+  amount             Decimal              @db.Decimal(10, 2)
+  factoringFee       Decimal              @default(0) @db.Decimal(10, 2)
+  amountReceived     Decimal              @default(0) @db.Decimal(10, 2)
+  submittedAt        DateTime?
+  fundedAt           DateTime?
+  paidAt             DateTime?
+  dueAt              DateTime?
+
+  carrier          Carrier           @relation(fields: [carrierId], references: [id], onDelete: Cascade)
+  load             Load              @relation(fields: [loadId], references: [id])
+  broker           Broker?           @relation(fields: [brokerId], references: [id])
+  factoringCompany FactoringCompany? @relation(fields: [factoringCompanyId], references: [id])
+
+  @@unique([carrierId, invoiceNumber])
+  @@index([status])
+}
+
+// BPO -> carrier invoice for dispatch / safety services.
+model ServiceInvoice {
+  id             String               @id @default(cuid())
+  organizationId String
+  carrierId      String
+  invoiceNumber  String
+  periodStart    DateTime
+  periodEnd      DateTime
+  status         ServiceInvoiceStatus @default(DRAFT)
+  billingModel   ServiceBillingModel
+  grossBase      Decimal              @db.Decimal(12, 2) // billable gross in the period
+  feePct         Decimal?             @db.Decimal(5, 2)
+  activeTrucks   Int?
+  subtotal       Decimal              @db.Decimal(12, 2)
+  adjustments    Decimal              @default(0) @db.Decimal(12, 2)
+  total          Decimal              @db.Decimal(12, 2)
+  issuedAt       DateTime?
+  dueAt          DateTime?
+  paidAt         DateTime?
+  amountPaid     Decimal              @default(0) @db.Decimal(12, 2)
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  carrier      Carrier              @relation(fields: [carrierId], references: [id])
+  lines        ServiceInvoiceLine[]
+
+  @@unique([organizationId, invoiceNumber])
+  @@unique([carrierId, periodStart, periodEnd])
+}
+
+model ServiceInvoiceLine {
+  id               String  @id @default(cuid())
+  serviceInvoiceId String
+  loadId           String?
+  description      String
+  quantity         Decimal @default(1) @db.Decimal(10, 2)
+  unitAmount       Decimal @db.Decimal(10, 2)
+  amount           Decimal @db.Decimal(10, 2)
+
+  serviceInvoice ServiceInvoice @relation(fields: [serviceInvoiceId], references: [id], onDelete: Cascade)
+  load           Load?          @relation(fields: [loadId], references: [id])
+}
+
+// -----------------------------------------------------------------------------
+// 7. ANALYTICS & OPERATIONS
+// -----------------------------------------------------------------------------
+
+// Materialized KPI values (nightly job + on load close). Keys are documented
+// in docs/KPI_FORMULAS.md, e.g. "gross", "rpm_all", "deadhead_pct", "utilization_pct".
+model KpiSnapshot {
+  id             String     @id @default(cuid())
+  organizationId String
+  scope          KpiScope
+  scopeId        String // id of the team/user/carrier/truck/driver/broker; org id for ORGANIZATION
+  periodType     PeriodType
+  periodStart    DateTime   @db.Date
+  metric         String
+  value          Decimal    @db.Decimal(14, 4)
+  computedAt     DateTime   @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, scope, scopeId, periodType, periodStart, metric])
+  @@index([organizationId, metric, periodStart])
+}
+
+model Alert {
+  id             String        @id @default(cuid())
+  organizationId String
+  type           AlertType
+  severity       AlertSeverity
+  state          AlertState    @default(OPEN)
+  title          String
+  detail         String?
+  carrierId      String?
+  loadId         String?
+  truckId        String?
+  trailerId      String?
+  driverId       String?
+  assignedRole   Role? // who should act: DISPATCHER, SAFETY, FLEET...
+  assignedUserId String?
+  dedupeKey      String // e.g. "PM_DUE:truck_123:OIL_CHANGE" — one open alert per key
+  dueAt          DateTime?
+  createdAt      DateTime      @default(now())
+  acknowledgedAt DateTime?
+  resolvedAt     DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  // One OPEN alert per dedupeKey: add in migration SQL as a partial unique index
+  // CREATE UNIQUE INDEX alert_open_dedupe ON "Alert"("organizationId","dedupeKey") WHERE state IN ('OPEN','ACKNOWLEDGED');
+  @@index([organizationId, dedupeKey])
+  @@index([organizationId, state, severity])
+}
+
+model AuditLog {
+  id             String   @id @default(cuid())
+  organizationId String
+  userId         String?
+  action         String // "load.status.change", "check.override", "doc.upload"
+  entityType     String
+  entityId       String
+  before         Json?
+  after          Json?
+  ip             String?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id])
+
+  @@index([organizationId, entityType, entityId])
+  @@index([organizationId, createdAt])
+}
