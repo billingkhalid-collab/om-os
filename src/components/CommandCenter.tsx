@@ -365,6 +365,7 @@ export default function CommandCenter() {
             <div className="text-[13px] text-white/60">Dispatch · Fleet · Safety in one board · sample data</div>
           </div>
           <div className="flex items-center gap-3">
+            <a href="/hos" className="inline-flex h-11 items-center gap-2 rounded-full bg-[#e8412c] px-4 text-[14px] font-semibold hover:bg-[#d23a26] focus-visible:outline-2 focus-visible:outline-white"><Clock className="h-4 w-4" />Live HOS</a>
             <div className="text-right">
               <div className="text-[13px] text-white/60">Central time</div>
               <div className="font-semibold tabular-nums">{clock.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/Chicago" })}</div>

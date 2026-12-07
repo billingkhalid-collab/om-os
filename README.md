@@ -37,3 +37,9 @@ export default function Page() { return <CommandCenter />; }
 1. Push this repo to GitHub (private).
 2. vercel.com → Add New → Project → import the repo → Deploy (framework: Next.js, no settings needed).
 3. Phase 2 (database): add a Postgres (Neon / Vercel Postgres), set `DATABASE_URL` in Vercel → Settings → Environment Variables, then run `npx prisma migrate deploy`.
+
+## Phase 2 · Live HOS & Safety gate (`/hos`)
+- `src/lib/eld/` provider adapters: `samsara.ts` (GET /fleet/hos/clocks + /fleet/vehicles/stats, paginated), `demo.ts`.
+- `GET /api/hos` normalized driver clocks · `POST /api/gate` runs the Safety & HOS gate on live clocks + odometer.
+- `src/proxy.ts` site login (HTTP Basic) when `OMOS_PASSWORD` is set. Real ELD data is served only when the site is protected.
+- Go live: Vercel → Settings → Environment Variables → add `SAMSARA_API_TOKEN` and `OMOS_PASSWORD` → Redeploy.
